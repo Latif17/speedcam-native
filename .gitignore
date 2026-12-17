@@ -1,0 +1,31 @@
+# Build artifacts
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+build-arm/
+build-host-*
+test_core
+test_core_asan
+test_cid_host
+test_ic_host
+tcdb_inspect
+dist/
+*.mpk
+*.mpk.sha256
+
+# Python / tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS / editors
+.DS_Store
+*.swp
+*.tmp
+
+# Local user config & firmware dumps
+config.env
+firmware/
+supporting/

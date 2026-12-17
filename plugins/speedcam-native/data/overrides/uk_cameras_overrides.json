@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "description": "Curated UK camera overrides (A13 WB/EB ground-truth audit corrections)",
+  "overrides": [
+    {
+      "op": "PATCH",
+      "target_type": "camera",
+      "source_id": "essex_a13_m25_j30_wb",
+      "lat": 51.4943,
+      "lon": 0.2602,
+      "radius_m": 40,
+      "bearing_deg": 251,
+      "bearing_tol_deg": 35,
+      "set": {
+        "cam_type": "AVERAGE_SPEED_ENTRY",
+        "authority_id": "ESSEX",
+        "speed_limit_mph": 50,
+        "zone_key": "UK_ESSEX_A13_WB",
+        "gantry_seq": 0,
+        "provenance": "verified",
+        "confidence": 95
+      },
+      "reason": "M25 J30 A13 WB (51.4943, 0.2602) is the Essex/Thurrock 50 mph SPECS average-speed entry gantry (S.I. 2014/3553), not a standalone FIXED camera and separate from TfL zones.",
+      "evidence_ref": "phase1e-a13-audit-si-2014-3553",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "lat": 51.4912,
+      "lon": 0.2455,
+      "radius_m": 50,
+      "bearing_deg": 251,
+      "bearing_tol_deg": 40,
+      "reason": "Phantom WB camera west of M25 J30 (Aveley curve) is not physically present on WB carriageway.",
+      "evidence_ref": "phase1e-a13-audit-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "PATCH",
+      "target_type": "zone_segment",
+      "zone_key": "UK_TFL_A13_WB",
+      "lat_start": 51.5327,
+      "lon_start": 0.1153,
+      "lat_end": 51.5311,
+      "lon_end": 0.0993,
+      "speed_limit_mph": 30,
+      "post_segment_limit_mph": 40,
+      "reason": "A13 Lodge Avenue Flyover is subject to a 30 mph temporary/extended TfL Order (Oct 2022, extended pending replacement) rather than 40 mph.",
+      "evidence_ref": "tfl-order-oct-2022-lodge-ave-flyover-30mph",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "EXCLUDE_CCTV",
+      "target_type": "camera",
+      "lat": 51.52578,
+      "lon": 0.07349,
+      "radius_m": 50,
+      "reason": "Explicit exclusion of Beckton Roundabout TfL JamCam non-enforcement traffic CCTV.",
+      "evidence_ref": "phase1e-tfl-jamcam-beckton-exclusion",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_171",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Alfreds Way superseded by directional A13 TfL SPECS average-speed corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_172",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Ripple Road near Renwick Road superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_173",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Ripple Road West of Morrison Road superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_179",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam (51.5168, 0.015347) duplicates W24 (17/739549 at 51.51668, 0.01538) in A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_180",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Newham Way by Sullivan Avenue superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_181",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Newham Way near Noel Road superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_182",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Newham Way near Masefield Gardens superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "TOMBSTONE",
+      "target_type": "camera",
+      "source_id": "LscpCams_183",
+      "reason": "Legacy undirected TfL LscpCams SpeedCam on A13 Alfreds Way by Jenkins Way superseded by directional A13 TfL SPECS corridor.",
+      "evidence_ref": "tfl-lscp-a13-specs-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "PATCH",
+      "target_type": "camera",
+      "source_id": "LscpCams_615",
+      "set": {
+        "provenance": "unverified",
+        "way_maxspeed_override": true
+      },
+      "reason": "Signalized junction RedLightCam at A13 Ripple Road - Renwick Road (30 mph side-road/junction speed tag; within 60 m of A13 50 mph oneway seed way, bearing unverified).",
+      "evidence_ref": "tfl-lscp-a13-redlight-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "PATCH",
+      "target_type": "camera",
+      "source_id": "LscpCams_613",
+      "set": {
+        "road_ref": "A1306",
+        "provenance": "unverified",
+        "way_maxspeed_override": true
+      },
+      "reason": "RedLightCam on parallel A1306 Ripple Road - Merrielands Crescent (40 mph local road within 60 m of simplified A13 50 mph oneway seed way).",
+      "evidence_ref": "tfl-lscp-a1306-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    },
+    {
+      "op": "PATCH",
+      "target_type": "camera",
+      "source_id": "LscpCams_176",
+      "set": {
+        "road_ref": "A1306",
+        "provenance": "unverified",
+        "way_maxspeed_override": true
+      },
+      "reason": "Fixed SpeedCam on parallel A1306 New Road jw South Close (40 mph local road within 60 m of simplified A13 50 mph oneway seed way).",
+      "evidence_ref": "tfl-lscp-a1306-reconciliation-2026-12-08",
+      "verified_date": "2026-12-08"
+    }
+  ]
+}

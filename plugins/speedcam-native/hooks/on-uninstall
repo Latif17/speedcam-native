@@ -1,0 +1,123 @@
+#!/bin/sh
+# plugins/speedcam-native/hooks/on-uninstall
+# Runs on-disable, checks optional IC volatile rollback on real 'ic' host,
+# verifies 0 mounts / 0 runtime files / 0 temp remnants, and removes PKG_DIR.
+set -u
+
+_ou_self="$0"
+_ou_depth=0
+while [ -L "$_ou_self" ] && [ "$_ou_depth" -lt 32 ]; do
+    _ou_sdir="$(cd "$(dirname "$_ou_self")" && pwd)"
+    _ou_slnk="$(readlink "$_ou_self" 2>/dev/null || true)"
+    [ -n "$_ou_slnk" ] || break
+    case "$_ou_slnk" in
+        /*) _ou_self="$_ou_slnk" ;;
+        *) _ou_self="${_ou_sdir}/${_ou_slnk}" ;;
+    esac
+    _ou_depth=$((_ou_depth + 1))
+done
+_OU_DIR="$(cd "$(dirname "$_ou_self")" && pwd)"
+# shellcheck source=plugins/speedcam-native/hooks/common.sh
+. "${_OU_DIR}/common.sh"
+
+scn_init_env
+cd / 2>/dev/null || true
+
+# 1. Run on-disable if stage or qtcar.conf hook is active.
+_ou_active=0
+if [ -e "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ] || scn_is_mounted "$STAGE_DIR"; then
+    _ou_active=1
+elif scn_is_mounted "$QTCAR_CONF" && grep -Fq "launch-cid.sh" "$QTCAR_CONF" 2>/dev/null; then
+    _ou_active=1
+fi
+
+if [ "$_ou_active" -eq 1 ]; then
+    /bin/sh "${_OU_DIR}/on-disable" "$@" || exit 1
+fi
+
+# 2. If IC volatile stage /tmp/tesla-custom-ic is explicitly flagged active on a real 'ic' host,
+# invoke local IC rollback cleanly without ever touching bench Pi or network hosts.
+IC_STAGE_DIR="${IC_STAGE_DIR:-${ROOT_PREFIX}/tmp/tesla-custom-ic}"
+IC_ACTIVE_FLAG="${IC_ACTIVE_FLAG:-${IC_STAGE_DIR}/active}"
+_ou_host="$(uname -n 2>/dev/null || true)"
+if [ -d "$IC_STAGE_DIR" ] && [ -e "$IC_ACTIVE_FLAG" ]; then
+    if [ "${SPEEDCAM_HOST_ROLE:-}" = "ic" ] || [ "$_ou_host" = "ic" ]; then
+        if [ -n "${IC_ROLLBACK_BIN:-}" ] && [ -f "$IC_ROLLBACK_BIN" ]; then
+            /bin/sh "$IC_ROLLBACK_BIN" || {
+                scn_log_err "IC rollback script failed: $IC_ROLLBACK_BIN"
+                exit 1
+            }
+        elif [ -f "${IC_STAGE_DIR}/rollback.sh" ]; then
+            /bin/sh "${IC_STAGE_DIR}/rollback.sh" || {
+                scn_log_err "IC rollback script failed: ${IC_STAGE_DIR}/rollback.sh"
+                exit 1
+            }
+        else
+            if [ -f "${IC_STAGE_DIR}/mount_target" ]; then
+                _ou_ic_mnt="$(tr -d '\r\n' < "${IC_STAGE_DIR}/mount_target" 2>/dev/null || true)"
+                if [ -n "$_ou_ic_mnt" ] && scn_is_mounted "$_ou_ic_mnt"; then
+                    scn_unmount_bounded "$_ou_ic_mnt" || {
+                        scn_log_err "failed unmounting IC target $_ou_ic_mnt"
+                        exit 1
+                    }
+                fi
+            fi
+            scn_safe_rm_rf "$IC_STAGE_DIR" || {
+                scn_log_err "failed removing IC volatile stage $IC_STAGE_DIR"
+                exit 1
+            }
+        fi
+    else
+        scn_log_warn "IC stage flag present but host is not 'ic' (host='$_ou_host'); skipping IC rollback"
+    fi
+fi
+
+# 3. Verify 0 mounts under qtcar.conf (unless Option 2 privacy active) and speedcam-native.
+scn_read_v2_option2_privacy
+if [ -r "$PROC_MOUNTS" ]; then
+    if awk -v sd="$STAGE_DIR" '$2 == sd || $0 ~ /speedcam-native/ { bad=1; exit } END { exit !bad }' "$PROC_MOUNTS" 2>/dev/null; then
+        scn_log_err "speedcam-native mount still present after disable"
+        exit 1
+    fi
+    if scn_is_mounted "$QTCAR_CONF"; then
+        if [ "$SCN_V2_OPTION2_PRIVACY" = "1" ] &&
+           grep -Fq "libqtcar-privacy.so" "$QTCAR_CONF" 2>/dev/null &&
+           ! grep -Fq "launch-cid.sh" "$QTCAR_CONF" 2>/dev/null; then
+            :
+        else
+            scn_log_err "$QTCAR_CONF is still mounted after uninstall"
+            exit 1
+        fi
+    fi
+fi
+
+# 4. Verify 0 runtime files in STAGE_DIR and 0 plugin temp/crash remnants.
+if [ -e "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ]; then
+    scn_log_err "STAGE_DIR still exists after uninstall: $STAGE_DIR"
+    exit 1
+fi
+
+for _ou_glob in \
+    "${ROOT_PREFIX}/tmp/speedcam-native"* \
+    "${ROOT_PREFIX}/tmp/libspeedcam_cid"* \
+    "${ROOT_PREFIX}/var/tmp/speedcam-native"* \
+    "${ROOT_PREFIX}/var/crash/"*speedcam-native*; do
+    if [ -e "$_ou_glob" ] || [ -L "$_ou_glob" ]; then
+        scn_safe_rm_rf "$_ou_glob" 2>/dev/null || {
+            scn_log_err "failed removing plugin temp/crash remnant: $_ou_glob"
+            exit 1
+        }
+    fi
+done
+
+# 5. Remove PKG_DIR cleanly so pre/post filesystem diff is empty.
+if [ -e "$PKG_DIR" ] || [ -L "$PKG_DIR" ]; then
+    scn_safe_rm_rf "$PKG_DIR" || {
+        scn_log_err "failed removing PKG_DIR: $PKG_DIR"
+        exit 1
+    }
+fi
+
+rmdir "${TESLA_BASE_DIR}/plugins" 2>/dev/null || true
+
+exit 0

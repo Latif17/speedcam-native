@@ -1,0 +1,166 @@
+#!/bin/sh
+# plugins/speedcam-native/hooks/on-disable
+# Cleanly unmounts /etc/init/qtcar.conf (preserving Option 2 privacy if active),
+# cycles Upstart (stop -> reload-configuration -> start), tears down $STAGE_DIR tmpfs,
+# and verifies 0 /var FDs & stray mounts.
+set -u
+
+_od_self="$0"
+_od_depth=0
+while [ -L "$_od_self" ] && [ "$_od_depth" -lt 32 ]; do
+    _od_sdir="$(cd "$(dirname "$_od_self")" && pwd)"
+    _od_slnk="$(readlink "$_od_self" 2>/dev/null || true)"
+    [ -n "$_od_slnk" ] || break
+    case "$_od_slnk" in
+        /*) _od_self="$_od_slnk" ;;
+        *) _od_self="${_od_sdir}/${_od_slnk}" ;;
+    esac
+    _od_depth=$((_od_depth + 1))
+done
+_OD_DIR="$(cd "$(dirname "$_od_self")" && pwd)"
+# shellcheck source=plugins/speedcam-native/hooks/common.sh
+. "${_OD_DIR}/common.sh"
+
+scn_init_env
+
+_od_force_emergency=0
+_od_skip_park=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --force-emergency)
+            _od_force_emergency=1
+            shift
+            ;;
+        --skip-park-check)
+            _od_skip_park=1
+            shift
+            ;;
+        -h|--help)
+            printf 'Usage: on-disable [--force-emergency] [--skip-park-check]\n'
+            exit 0
+            ;;
+        *)
+            scn_log_err "on-disable: unknown argument: $1"
+            exit 2
+            ;;
+    esac
+done
+
+cd / 2>/dev/null || true
+
+if [ "$_od_force_emergency" -eq 1 ]; then
+    _od_qt_running=0
+    if [ -n "$(scn_find_qtcar_pids 2>/dev/null | head -n 1 || true)" ]; then
+        _od_qt_running=1
+    elif "$INITCTL_BIN" status qtcar 2>/dev/null | grep -Fq "start/running"; then
+        _od_qt_running=1
+    fi
+    if [ "$_od_qt_running" -eq 1 ]; then
+        scn_check_park_gate "$_od_skip_park" || exit 1
+    else
+        scn_log_warn "emergency disable: qtcar already stopped, bypassing Park check"
+    fi
+else
+    scn_check_park_gate "$_od_skip_park" || exit 1
+fi
+
+scn_read_v2_option2_privacy
+
+scn_stop_boot_wait_pid
+scn_stop_ic_watch_pid
+
+# 1. Drain stacked /etc/init/qtcar.conf mount(s) if mounted with speedcam-native.
+if scn_is_mounted "$QTCAR_CONF"; then
+    if grep -Fq "speedcam-native" "$QTCAR_CONF" 2>/dev/null ||
+       grep -Fq "launch-cid.sh" "$QTCAR_CONF" 2>/dev/null ||
+       [ -f "${STAGE_DIR}/qtcar.conf" ]; then
+        if ! scn_unmount_bounded "$QTCAR_CONF"; then
+            scn_log_err "failed unmounting $QTCAR_CONF"
+            exit 1
+        fi
+        # If Option 2 privacy is active, restore Option 2's qtcar.conf bind mount cleanly.
+        if [ "$SCN_V2_OPTION2_PRIVACY" = "1" ] &&
+           [ -f "${RUN_SHIELD}/qtcar.conf" ] &&
+           grep -Fq "libqtcar-privacy.so" "${RUN_SHIELD}/qtcar.conf" 2>/dev/null &&
+           ! grep -Fq "launch-cid.sh" "${RUN_SHIELD}/qtcar.conf" 2>/dev/null; then
+            "$MOUNT_BIN" --bind "${RUN_SHIELD}/qtcar.conf" "$QTCAR_CONF" || {
+                scn_log_err "failed restoring Option 2 qtcar.conf bind mount"
+                exit 1
+            }
+        fi
+    fi
+fi
+
+# 2. Stop QtCar (if running), reload Upstart config, and start QtCar cleanly.
+scn_upstart_cycle_qtcar || {
+    scn_log_err "initctl stop/reload-configuration/start qtcar failed"
+    exit 1
+}
+
+# 2.5 If opt-in IC cold-boot auto-staging was enabled, roll back IC volatile stage cleanly.
+if [ -x "${STAGE_DIR}/ic/ic-stage-rollback.sh" ] && [ -f "${STAGE_DIR}/config.env" ] &&
+   grep -Eq '^[[:space:]]*SPEEDCAM_IC_AUTO_STAGE=1([[:space:]]*#.*)?$' "${STAGE_DIR}/config.env" 2>/dev/null; then
+    if [ "$_od_force_emergency" -eq 1 ]; then
+        /bin/sh "${STAGE_DIR}/ic/ic-stage-rollback.sh" --force-emergency >/dev/null 2>&1 ||
+            scn_log_warn "IC emergency rollback failed or IC offline; continuing CID disable"
+    else
+        /bin/sh "${STAGE_DIR}/ic/ic-stage-rollback.sh" --i-confirm-prod-ic-parked >/dev/null 2>&1 ||
+            scn_log_warn "IC rollback failed or IC offline; continuing CID disable"
+    fi
+fi
+
+# 3. Clean up $STAGE_DIR tmpfs mount and directory.
+if [ -d "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ]; then
+    if [ -d "${STAGE_DIR}/ic" ]; then
+        rm -f "${STAGE_DIR}/ic"/* "${STAGE_DIR}/ic"/.[!.]* 2>/dev/null || true
+        rmdir "${STAGE_DIR}/ic" 2>/dev/null || true
+    fi
+    if [ -d "${STAGE_DIR}/state" ]; then
+        rm -f "${STAGE_DIR}/state/status.json" "${STAGE_DIR}/state/status.json.tmp" \
+            "${STAGE_DIR}/state/armed" "${STAGE_DIR}/state/ic-watch.pid" 2>/dev/null || true
+        for _od_st in "${STAGE_DIR}/state"/* "${STAGE_DIR}/state"/.[!.]*; do
+            [ -f "$_od_st" ] || [ -L "$_od_st" ] || continue
+            rm -f "$_od_st" 2>/dev/null || true
+        done
+        rmdir "${STAGE_DIR}/state" 2>/dev/null || true
+    fi
+    if [ -d "${STAGE_DIR}/assets" ]; then
+        rm -f "${STAGE_DIR}/assets"/*.png "${STAGE_DIR}/assets"/*.tmp \
+            "${STAGE_DIR}/assets"/.[!.]* 2>/dev/null || true
+        rmdir "${STAGE_DIR}/assets" 2>/dev/null || true
+    fi
+    rm -f "${STAGE_DIR}/armed" "${STAGE_DIR}/qtcar.conf" \
+        "${STAGE_DIR}/base-qtcar.conf" "${STAGE_DIR}/stock-qtcar.conf" \
+        "${STAGE_DIR}/option2-qtcar.conf" "${STAGE_DIR}/libspeedcam_cid.so" \
+        "${STAGE_DIR}/uk.tcdb" "${STAGE_DIR}/launch-cid.sh" \
+        "${STAGE_DIR}/common.sh" "${STAGE_DIR}/on-boot" \
+        "${STAGE_DIR}/boot-wait.pid" "${STAGE_DIR}/config.env" \
+        "${STAGE_DIR}/bench-env" \
+        "${STAGE_DIR}/status.json" "${STAGE_DIR}/status.json.tmp" 2>/dev/null || true
+    rm -f "${STAGE_DIR}"/.[!.]* 2>/dev/null || true
+    if ! scn_unmount_bounded "$STAGE_DIR"; then
+        scn_log_err "failed unmounting $STAGE_DIR"
+        exit 1
+    fi
+    if [ -e "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ]; then
+        rmdir "$STAGE_DIR" 2>/dev/null || {
+            scn_log_err "STAGE_DIR not empty or could not be removed: $STAGE_DIR"
+            exit 1
+        }
+    fi
+fi
+
+rmdir "${TESLA_RUN_DIR}/plugins" 2>/dev/null || true
+rmdir "${TESLA_RUN_DIR}" 2>/dev/null || true
+
+# 4. Verify zero /var FDs held and zero stray speedcam-native bind mounts.
+scn_check_no_var_fds || exit 1
+
+if [ -r "$PROC_MOUNTS" ]; then
+    if awk -v sd="$STAGE_DIR" '$2 == sd || $0 ~ /speedcam-native/ { bad=1; exit } END { exit !bad }' "$PROC_MOUNTS" 2>/dev/null; then
+        scn_log_err "stray speedcam-native mount remains in $PROC_MOUNTS"
+        exit 1
+    fi
+fi
+
+exit 0

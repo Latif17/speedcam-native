@@ -1,0 +1,406 @@
+#!/bin/sh
+# plugins/speedcam-native/hooks/on-boot
+# Verifies PKG_DIR payload SHA-256, stages to exec-capable tmpfs $STAGE_DIR,
+# closes /var handles, composes $STAGE_DIR/qtcar.conf (Option 1 & Option 2 safe),
+# arms single-shot launcher, checks Park gate, bind-mounts /etc/init/qtcar.conf,
+# and cycles Upstart (stop -> reload-configuration -> start) unless cold boot.
+set -u
+
+_ob_self="$0"
+_ob_depth=0
+while [ -L "$_ob_self" ] && [ "$_ob_depth" -lt 32 ]; do
+    _ob_sdir="$(cd "$(dirname "$_ob_self")" && pwd)"
+    _ob_slnk="$(readlink "$_ob_self" 2>/dev/null || true)"
+    [ -n "$_ob_slnk" ] || break
+    case "$_ob_slnk" in
+        /*) _ob_self="$_ob_slnk" ;;
+        *) _ob_self="${_ob_sdir}/${_ob_slnk}" ;;
+    esac
+    _ob_depth=$((_ob_depth + 1))
+done
+_OB_DIR="$(cd "$(dirname "$_ob_self")" && pwd)"
+# shellcheck source=plugins/speedcam-native/hooks/common.sh
+. "${_OB_DIR}/common.sh"
+
+scn_init_env
+
+_ob_skip_park=0
+_ob_is_boot=0
+_ob_boot_wait=0
+if [ "${V2_IN_BOOT:-0}" = "1" ]; then
+    _ob_is_boot=1
+fi
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --skip-park-check)
+            _ob_skip_park=1
+            shift
+            ;;
+        --boot)
+            _ob_is_boot=1
+            shift
+            ;;
+        --no-boot)
+            _ob_is_boot=0
+            shift
+            ;;
+        --boot-wait)
+            _ob_boot_wait=1
+            shift
+            ;;
+        -h|--help)
+            printf 'Usage: on-boot [--boot|--no-boot|--boot-wait] [--skip-park-check]\n'
+            exit 0
+            ;;
+        *)
+            scn_log_err "on-boot: unknown argument: $1"
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$_ob_boot_wait" -eq 1 ]; then
+    cd / 2>/dev/null || true
+    [ -d "$STAGE_DIR" ] && [ ! -L "$STAGE_DIR" ] || exit 0
+    _obw_pidfile="${STAGE_DIR}/boot-wait.pid"
+
+    # shellcheck disable=SC2329
+    _obw_cleanup() {
+        if [ -f "$_obw_pidfile" ] && [ ! -L "$_obw_pidfile" ]; then
+            if [ "$(tr -d '[:space:]' < "$_obw_pidfile" 2>/dev/null || true)" = "$$" ]; then
+                rm -f "$_obw_pidfile" 2>/dev/null || true
+            fi
+        fi
+    }
+    trap '_obw_cleanup' EXIT
+    trap '_obw_cleanup; exit 1' HUP INT TERM
+
+    _obw_ptmp="$(mktemp "${STAGE_DIR}/.boot-wait.pid.XXXXXX" 2>/dev/null)" || exit 1
+    if printf '%s\n' "$$" > "$_obw_ptmp" 2>/dev/null && chmod 0644 "$_obw_ptmp" 2>/dev/null && mv -f "$_obw_ptmp" "$_obw_pidfile" 2>/dev/null; then
+        :
+    else
+        rm -f "$_obw_ptmp" 2>/dev/null || true
+        exit 1
+    fi
+
+    _obw_elapsed=0
+    _obw_timeout="${SPEEDCAM_BOOT_WAIT_TIMEOUT_SEC:-60}"
+    _obw_step="${SPEEDCAM_BOOT_WAIT_SLEEP_SEC:-2}"
+    [ "$_obw_step" -gt 0 ] 2>/dev/null || _obw_step=2
+    _obw_iptables="${IPTABLES_BIN:-iptables}"
+    _obw_qpid=""
+
+    while [ "$_obw_elapsed" -lt "$_obw_timeout" ]; do
+        if [ ! -f "${STAGE_DIR}/qtcar.conf" ] ||
+           ! scn_is_mounted "$QTCAR_CONF" ||
+           ! grep -Fq "launch-cid.sh" "$QTCAR_CONF" 2>/dev/null; then
+            exit 0
+        fi
+        scn_read_v2_option2_privacy
+        if [ "${SCN_V2_OPTION2_PRIVACY:-0}" = "1" ]; then
+            exit 0
+        fi
+
+        _obw_nav_ready=0
+        _obw_fw_ready=0
+        _obw_qt_ready=0
+        if grep -q '/opt/navigon' "$PROC_MOUNTS" 2>/dev/null || [ ! -e "${ROOT_PREFIX}/var/nav/navigon_partition" ]; then
+            _obw_nav_ready=1
+        fi
+        if [ ! -f "${INIT_DIR}/firewall.conf" ] ||
+           ! command -v "$_obw_iptables" >/dev/null 2>&1 ||
+           "$_obw_iptables" -C INPUT -j REJECT --reject-with icmp-proto-unreachable >/dev/null 2>&1 ||
+           "$_obw_iptables" -S INPUT 2>/dev/null | grep -Fq -- 'icmp-proto-unreachable'; then
+            _obw_fw_ready=1
+        fi
+        _obw_qpid="$(scn_find_qtcar_pids 2>/dev/null | head -n 1 || true)"
+        if [ -n "$_obw_qpid" ]; then
+            _obw_qt_ready=1
+        fi
+        if [ "$_obw_nav_ready" -eq 1 ] && [ "$_obw_fw_ready" -eq 1 ] && [ "$_obw_qt_ready" -eq 1 ]; then
+            break
+        fi
+        sleep "$_obw_step"
+        _obw_elapsed=$((_obw_elapsed + _obw_step))
+    done
+
+    if [ ! -f "${STAGE_DIR}/qtcar.conf" ] ||
+       ! scn_is_mounted "$QTCAR_CONF" ||
+       ! grep -Fq "launch-cid.sh" "$QTCAR_CONF" 2>/dev/null; then
+        exit 0
+    fi
+    scn_read_v2_option2_privacy
+    if [ "${SCN_V2_OPTION2_PRIVACY:-0}" = "1" ]; then
+        exit 0
+    fi
+
+    [ -n "$_obw_qpid" ] || _obw_qpid="$(scn_find_qtcar_pids 2>/dev/null | head -n 1 || true)"
+    [ -n "$_obw_qpid" ] || exit 0
+    if [ -r "${PROC_DIR}/${_obw_qpid}/maps" ] &&
+       grep -Fq "libspeedcam_cid.so" "${PROC_DIR}/${_obw_qpid}/maps" 2>/dev/null &&
+       ! grep -Eq "libspeedcam_cid\.so.*\(deleted\)" "${PROC_DIR}/${_obw_qpid}/maps" 2>/dev/null; then
+        exit 0
+    fi
+    if [ ! -f "${STAGE_DIR}/state/armed" ] || [ -L "${STAGE_DIR}/state/armed" ]; then
+        exit 0
+    fi
+    if ! scn_check_park_gate 0; then
+        scn_log_warn "boot-wait: vehicle not in Park; leaving stock QtCar running"
+        exit 0
+    fi
+    scn_read_v2_option2_privacy
+    if [ -d "${RUN_SHIELD}/qtcar-restart.lock" ] ||
+       [ -d "${RUN_SHIELD}/qtcar-restart.lock.lockdir" ] ||
+       [ "${SCN_V2_OPTION2_PRIVACY:-0}" = "1" ]; then
+        exit 0
+    fi
+    if ! scn_upstart_cycle_qtcar; then
+        scn_log_warn "boot-wait: initctl stop/reload-configuration/start qtcar failed"
+        exit 1
+    fi
+    exit 0
+fi
+
+_ob_had_opt2_mount=0
+_ob_bound_speedcam=0
+_ob_qtcar_stopped=0
+
+_ob_cleanup_stage_abort() {
+    cd / 2>/dev/null || true
+    if [ "$_ob_bound_speedcam" -eq 1 ] && scn_is_mounted "$QTCAR_CONF"; then
+        scn_unmount_bounded "$QTCAR_CONF" || true
+    fi
+    if [ "$_ob_had_opt2_mount" -eq 1 ] && ! scn_is_mounted "$QTCAR_CONF"; then
+        if [ -f "${RUN_SHIELD}/qtcar.conf" ] &&
+           grep -Fq "libqtcar-privacy.so" "${RUN_SHIELD}/qtcar.conf" 2>/dev/null &&
+           ! grep -Fq "launch-cid.sh" "${RUN_SHIELD}/qtcar.conf" 2>/dev/null; then
+            "$MOUNT_BIN" --bind "${RUN_SHIELD}/qtcar.conf" "$QTCAR_CONF" 2>/dev/null || true
+        fi
+    fi
+    if [ "$_ob_qtcar_stopped" -eq 1 ] && [ "$_ob_is_boot" -eq 0 ]; then
+        "$INITCTL_BIN" reload-configuration >/dev/null 2>&1 || true
+        "$INITCTL_BIN" start qtcar >/dev/null 2>&1 || true
+    fi
+    if [ -n "${STAGE_DIR:-}" ] && [ -d "$STAGE_DIR" ]; then
+        if [ -d "${STAGE_DIR}/state" ]; then
+            rm -f "${STAGE_DIR}/state/status.json" "${STAGE_DIR}/state/status.json.tmp" \
+                "${STAGE_DIR}/state/armed" 2>/dev/null || true
+            for _ob_st in "${STAGE_DIR}/state"/* "${STAGE_DIR}/state"/.[!.]*; do
+                [ -f "$_ob_st" ] || [ -L "$_ob_st" ] || continue
+                rm -f "$_ob_st" 2>/dev/null || true
+            done
+            rmdir "${STAGE_DIR}/state" 2>/dev/null || true
+        fi
+        if [ -d "${STAGE_DIR}/assets" ]; then
+            rm -f "${STAGE_DIR}/assets"/*.png "${STAGE_DIR}/assets"/*.tmp \
+                "${STAGE_DIR}/assets"/.[!.]* 2>/dev/null || true
+            rmdir "${STAGE_DIR}/assets" 2>/dev/null || true
+        fi
+        if [ -d "${STAGE_DIR}/ic" ]; then
+            rm -f "${STAGE_DIR}/ic"/* "${STAGE_DIR}/ic"/.[!.]* 2>/dev/null || true
+            rmdir "${STAGE_DIR}/ic" 2>/dev/null || true
+        fi
+        rm -f "${STAGE_DIR}/armed" "${STAGE_DIR}/qtcar.conf" \
+            "${STAGE_DIR}/base-qtcar.conf" "${STAGE_DIR}/stock-qtcar.conf" \
+            "${STAGE_DIR}/option2-qtcar.conf" "${STAGE_DIR}/libspeedcam_cid.so" \
+            "${STAGE_DIR}/uk.tcdb" "${STAGE_DIR}/launch-cid.sh" \
+            "${STAGE_DIR}/common.sh" "${STAGE_DIR}/on-boot" \
+            "${STAGE_DIR}/boot-wait.pid" "${STAGE_DIR}/config.env" \
+            "${STAGE_DIR}/bench-env" \
+            "${STAGE_DIR}/status.json" "${STAGE_DIR}/status.json.tmp" 2>/dev/null || true
+        scn_unmount_bounded "$STAGE_DIR" || true
+        rmdir "$STAGE_DIR" 2>/dev/null || true
+    fi
+}
+
+# Validate --skip-park-check permission early (strictly blocked in prod).
+if [ "$_ob_skip_park" -eq 1 ] && scn_is_prod_environment; then
+    scn_log_err "--skip-park-check is strictly blocked in production"
+    exit 1
+fi
+
+# 1. Verify SHA-256 of payload artifacts from PKG_DIR (read-only).
+scn_verify_pkg_payload || exit 1
+
+# 2. Ensure exec-capable tmpfs is mounted at $STAGE_DIR (never under /var).
+scn_ensure_stage_tmpfs || exit 1
+
+# 3. Copy payload to $STAGE_DIR with permissions readable by tesla user.
+scn_stage_copy "$SCN_PKG_CID_SO" "${STAGE_DIR}/libspeedcam_cid.so" 0755 || {
+    scn_log_err "failed staging libspeedcam_cid.so"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+scn_stage_copy "$SCN_PKG_TCDB" "${STAGE_DIR}/uk.tcdb" 0644 || {
+    scn_log_err "failed staging uk.tcdb"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+scn_stage_copy "$SCN_PKG_LAUNCHER" "${STAGE_DIR}/launch-cid.sh" 0755 || {
+    scn_log_err "failed staging launch-cid.sh"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+scn_stage_copy "${_OB_DIR}/common.sh" "${STAGE_DIR}/common.sh" 0755 || {
+    scn_log_err "failed staging common.sh"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+scn_stage_copy "${_OB_DIR}/on-boot" "${STAGE_DIR}/on-boot" 0755 || {
+    scn_log_err "failed staging on-boot"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+if [ -e "${PKG_DIR}/config.env" ] || [ -L "${PKG_DIR}/config.env" ]; then
+    scn_stage_copy "${PKG_DIR}/config.env" "${STAGE_DIR}/config.env" 0644 || {
+        scn_log_err "failed staging config.env"
+        _ob_cleanup_stage_abort
+        exit 1
+    }
+else
+    rm -f "${STAGE_DIR}/config.env" 2>/dev/null || true
+fi
+
+if [ -f "${PKG_DIR}/lib/libspeedcam_ic.so" ] && [ ! -L "${PKG_DIR}/lib/libspeedcam_ic.so" ] &&
+   [ -f "${PKG_DIR}/bin/ic-boot-stage.sh" ] && [ ! -L "${PKG_DIR}/bin/ic-boot-stage.sh" ]; then
+    _ob_ic_dir="${STAGE_DIR}/ic"
+    if mkdir -p "$_ob_ic_dir" 2>/dev/null && chmod 0755 "$_ob_ic_dir" 2>/dev/null; then
+        scn_stage_copy "${PKG_DIR}/lib/libspeedcam_ic.so" "${_ob_ic_dir}/libspeedcam_ic.so" 0755 || {
+            scn_log_err "failed staging libspeedcam_ic.so"
+            _ob_cleanup_stage_abort
+            exit 1
+        }
+        for _ob_ic_scr in launch-ic.sh ic-stage-deploy.sh ic-stage-rollback.sh ic-boot-stage.sh; do
+            if [ -f "${PKG_DIR}/bin/${_ob_ic_scr}" ] && [ ! -L "${PKG_DIR}/bin/${_ob_ic_scr}" ]; then
+                scn_stage_copy "${PKG_DIR}/bin/${_ob_ic_scr}" "${_ob_ic_dir}/${_ob_ic_scr}" 0755 || {
+                    scn_log_err "failed staging ${_ob_ic_scr}"
+                    _ob_cleanup_stage_abort
+                    exit 1
+                }
+            fi
+        done
+    fi
+fi
+
+# 4. Drop any working-directory reference to /var or $PKG_DIR immediately.
+cd "$STAGE_DIR" 2>/dev/null || cd / 2>/dev/null || true
+
+# 5. Compose volatile $STAGE_DIR/qtcar.conf (preserving Option 1 or Option 2 policy).
+scn_compose_qtcar_conf || {
+    _ob_cleanup_stage_abort
+    exit 1
+}
+
+# 6. Create single-shot armed sentinel inside tesla-writable state/ subdir
+# and pre-create tesla-writable assets/ subdir for tmpfs PNG materialization.
+_ob_state_dir="${STAGE_DIR}/state"
+if ! mkdir -p "$_ob_state_dir" 2>/dev/null || ! chmod 0750 "$_ob_state_dir" 2>/dev/null; then
+    _ob_cleanup_stage_abort
+    exit 1
+fi
+_ob_assets_dir="${STAGE_DIR}/assets"
+if ! mkdir -p "$_ob_assets_dir" 2>/dev/null || ! chmod 0755 "$_ob_assets_dir" 2>/dev/null; then
+    _ob_cleanup_stage_abort
+    exit 1
+fi
+_ob_arm_tmp="$(mktemp "${_ob_state_dir}/.armed.XXXXXX" 2>/dev/null)" || {
+    _ob_cleanup_stage_abort
+    exit 1
+}
+if ! : > "$_ob_arm_tmp" || ! chmod 0640 "$_ob_arm_tmp" || ! mv -f "$_ob_arm_tmp" "${_ob_state_dir}/armed"; then
+    rm -f "$_ob_arm_tmp" 2>/dev/null || true
+    _ob_cleanup_stage_abort
+    exit 1
+fi
+if [ "$(id -u 2>/dev/null || echo 1)" -eq 0 ] && id tesla >/dev/null 2>&1; then
+    chown tesla:tesla "$_ob_state_dir" "${_ob_state_dir}/armed" "$_ob_assets_dir" 2>/dev/null || true
+fi
+
+# 7. Check Park gate BEFORE bind-mounting /etc/init/qtcar.conf.
+if ! scn_check_park_gate "$_ob_skip_park"; then
+    scn_log_warn "vehicle not in Park on boot/enable; aborting cleanly with stock QtCar"
+    _ob_cleanup_stage_abort
+    exit 1
+fi
+
+# 8. Record Option 2 bind mount state, unmount cleanly if mounted, and bind-mount $STAGE_DIR/qtcar.conf.
+if scn_is_mounted "$QTCAR_CONF"; then
+    if grep -Fq "libqtcar-privacy.so" "$QTCAR_CONF" 2>/dev/null; then
+        _ob_had_opt2_mount=1
+    fi
+    if ! scn_unmount_bounded "$QTCAR_CONF"; then
+        scn_log_err "failed unmounting existing $QTCAR_CONF prior to layered bind"
+        _ob_cleanup_stage_abort
+        exit 1
+    fi
+fi
+
+if ! "$MOUNT_BIN" --bind "${STAGE_DIR}/qtcar.conf" "$QTCAR_CONF"; then
+    scn_log_err "mount --bind ${STAGE_DIR}/qtcar.conf -> $QTCAR_CONF failed"
+    _ob_cleanup_stage_abort
+    exit 1
+fi
+_ob_bound_speedcam=1
+
+# 9. During cold boot (--boot or V2_IN_BOOT=1), skip initctl reload-configuration/start
+# so Upstart cold-boot event latches (local-filesystems/networking) are preserved.
+if [ "$_ob_is_boot" -eq 0 ]; then
+    _ob_running=0
+    if "$INITCTL_BIN" status qtcar 2>/dev/null | grep -Fq "start/running"; then
+        _ob_running=1
+    elif [ -n "$(scn_find_qtcar_pids 2>/dev/null | head -n 1 || true)" ]; then
+        _ob_running=1
+    fi
+    if [ "$_ob_running" -eq 1 ]; then
+        if "$INITCTL_BIN" stop qtcar >/dev/null 2>&1; then
+            _ob_qtcar_stopped=1
+        fi
+    fi
+
+    if ! "$INITCTL_BIN" reload-configuration; then
+        scn_log_err "initctl reload-configuration failed"
+        _ob_cleanup_stage_abort
+        exit 1
+    fi
+
+    if ! "$INITCTL_BIN" start qtcar; then
+        scn_log_err "failed starting qtcar after reload-configuration"
+        _ob_cleanup_stage_abort
+        exit 1
+    fi
+    _ob_qtcar_stopped=0
+fi
+
+scn_check_no_var_fds || {
+    scn_log_err "detected open /var FD after activation"
+    _ob_cleanup_stage_abort
+    exit 1
+}
+
+if [ "$_ob_is_boot" -eq 1 ] &&
+   [ "${SCN_V2_OPTION2_PRIVACY:-0}" != "1" ] &&
+   [ "${SHIELD_SKIP_DAEMON_SPAWN:-0}" != "1" ] &&
+   [ "${SPEEDCAM_SKIP_BOOT_WAIT:-0}" != "1" ] &&
+   [ -x "${STAGE_DIR}/on-boot" ]; then
+    scn_stop_boot_wait_pid
+    (
+        cd / 2>/dev/null || true
+        exec /bin/sh "${STAGE_DIR}/on-boot" --boot-wait </dev/null >/dev/null 2>&1
+    ) &
+fi
+
+if [ "${SHIELD_SKIP_DAEMON_SPAWN:-0}" != "1" ] &&
+   [ "${SPEEDCAM_SKIP_IC_WATCH:-0}" != "1" ] &&
+   [ -x "${STAGE_DIR}/ic/ic-boot-stage.sh" ] &&
+   [ -f "${STAGE_DIR}/config.env" ] &&
+   grep -Eq '^[[:space:]]*SPEEDCAM_IC_AUTO_STAGE=1([[:space:]]*#.*)?$' "${STAGE_DIR}/config.env" 2>/dev/null; then
+    scn_stop_ic_watch_pid
+    (
+        cd / 2>/dev/null || true
+        export STAGE_DIR
+        exec /bin/sh "${STAGE_DIR}/ic/ic-boot-stage.sh" --watch </dev/null >/dev/null 2>&1
+    ) &
+fi
+
+exit 0

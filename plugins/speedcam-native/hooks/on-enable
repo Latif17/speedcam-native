@@ -1,0 +1,19 @@
+#!/bin/sh
+# plugins/speedcam-native/hooks/on-enable
+# Delegates to verified post-boot stage+activate sequence in on-boot (--no-boot).
+set -u
+
+_oe_self="$0"
+_oe_depth=0
+while [ -L "$_oe_self" ] && [ "$_oe_depth" -lt 32 ]; do
+    _oe_sdir="$(cd "$(dirname "$_oe_self")" && pwd)"
+    _oe_slnk="$(readlink "$_oe_self" 2>/dev/null || true)"
+    [ -n "$_oe_slnk" ] || break
+    case "$_oe_slnk" in
+        /*) _oe_self="$_oe_slnk" ;;
+        *) _oe_self="${_oe_sdir}/${_oe_slnk}" ;;
+    esac
+    _oe_depth=$((_oe_depth + 1))
+done
+_OE_DIR="$(cd "$(dirname "$_oe_self")" && pwd)"
+exec /bin/sh "${_OE_DIR}/on-boot" --no-boot "$@"
